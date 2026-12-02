@@ -314,6 +314,139 @@ window.eraAmazonFeesForMonth = (function () {
   };
 })();
 window.ERA_SKUS_BY_CAT = window.ERA_CATEGORIES.reduce((m, c) => { m[c.key] = window.ERA_SKUS.filter(p => p.cat === c.key); return m; }, {});
+
+/* ── Events tab: brand-specific rows (added 2026-12-01 per Jaclyn) ─────────
+   Master SKU workbook → "Events" tab (gid 347530381). Columns: Event Name,
+   start_date, end_date, Brands.
+     - Brands blank  = the row applies to every brand.
+     - Brands filled = comma-separated display names; the row applies only to
+       those brands and, for them, REPLACES the blank row for the same event
+       in the same year (e.g. BFCM 2026: 11/25–11/30 for everyone, 11/19–11/30
+       for "dearcloud, skinside SEOUL, PB & Jay").
+   Every reader of the Events tab on this dashboard runs its rows through
+   eraEventsForBrand() so it sees ONE row per event per year for eraclea.
+   That stops two same-year rows being read as "this year" and "last year".
+   Brand match is loose: both sides are lowercased with everything but
+   letters/digits removed, so "skinside SEOUL" = "skinside-seoul" and
+   "PB & Jay" = "PB&Jay" = "pbjay". ERA_EVENT_BRAND_KEYS can hold every
+   name this brand goes by (id and display name); a row matches if any of
+   them matches any name in its Brands cell. */
+window.ERA_EVENT_BRAND_KEYS = ['eraclea'];   // this dashboard's brand: id + display name are both "eraclea"
+window.eraNormBrand = function (s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); };
+window.eraEventField = function (row, name) {
+  if (!row) return '';
+  if (row[name] != null) return String(row[name]);
+  const want = String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
+  for (const k in row) { if (String(k).toLowerCase().replace(/[^a-z0-9]/g, '') === want) return String(row[k] == null ? '' : row[k]); }
+  return '';
+};
+// rows: parsed Events-tab rows (any header casing). Returns one row per
+// (event, start year) for this brand, in sheet order. Rows that only list
+// other brands are dropped. Rows with no usable start_date (TBD) pass
+// through untouched.
+window.eraEventsForBrand = function (rows) {
+  const mine = new Set((window.ERA_EVENT_BRAND_KEYS || []).map(window.eraNormBrand).filter(Boolean));
+  const evKey = r => window.eraEventField(r, 'Event Name').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
+  const groups = new Map(), loose = [];
+  (rows || []).forEach((r, idx) => {
+    const y = (window.eraEventField(r, 'start_date').trim().match(/^(\d{4})/) || [])[1];
+    if (!y) { loose.push({ idx, row: r }); return; }
+    const k = evKey(r) + '|' + y;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push({ idx, row: r });
+  });
+  const out = loose.slice();
+  groups.forEach(list => {
+    const brands = e => window.eraEventField(e.row, 'Brands').split(',').map(window.eraNormBrand).filter(Boolean);
+    let pick = list.filter(e => brands(e).some(b => mine.has(b)));
+    if (!pick.length) pick = list.filter(e => !brands(e).length);
+    if (!pick.length) return;                       // only other brands' rows
+    if (pick.length === 1) { out.push(pick[0]); return; }
+    // several rows for this year: earliest start, latest end
+    const starts = pick.map(e => window.eraEventField(e.row, 'start_date').trim()).sort();
+    const ends = pick.map(e => window.eraEventField(e.row, 'end_date').trim()).filter(Boolean).sort();
+    const merged = Object.assign({}, pick[0].row);
+    Object.keys(merged).forEach(k => {
+      const n = String(k).toLowerCase();
+      if (n === 'start_date') merged[k] = starts[0];
+      if (n === 'end_date' && ends.length) merged[k] = ends[ends.length - 1];
+    });
+    out.push({ idx: Math.max.apply(null, pick.map(e => e.idx)), row: merged });
+  });
+  return out.sort((a, b) => a.idx - b.idx).map(e => e.row);
+};
+// rows: one event's Events-tab rows. current = this brand's row for the most
+// recent year that has one; previous = this brand's row for the year before
+// (never another row from the same year).
+window.eraEventCurrentPrevious = function (rows) {
+  const byYear = {};
+  window.eraEventsForBrand(rows).forEach(r => {
+    const y = (window.eraEventField(r, 'start_date').trim().match(/^(\d{4})/) || [])[1];
+    if (y) byYear[y] = r;
+  });
+  const years = Object.keys(byYear).map(Number).sort((a, b) => b - a);
+  if (!years.length) return { current: null, previous: null };
+  return { current: byYear[years[0]], previous: byYear[years[0] - 1] || null };
+};
+
+/* ── Event pages: YOY label when last year had 0 units (added 2026-12-02 per Jaclyn) ──
+   A product with sales this year and 0 last year used to show the epsilon
+   math (e.g. "+29900%"). Now:
+     - "New" (styled as an increase): the product wasn't available during
+       last year's event.
+     - "No Sales Last Year" (neutral grey): it was available but sold 0.
+   "Available last year" = the ASIN had at least one session in the Daily
+   Business Report (eraclea tab, data from Dec 2024) on or before last
+   year's event end date. The Master SKU List has no launch-date column, so
+   first recorded session is the proxy — an ASIN with no sessions at all
+   until after last year's event (e.g. not yet listed, or listed but out of
+   stock the whole time) reads as New. If the report can't be loaded, or
+   last year's event ended before the report's first day, it falls back to
+   "No Sales Last Year" — never "New" without evidence. */
+window.eraFirstSessionsReady = function () {
+  if (window._eraFirstSessionsPromise) return window._eraFirstSessionsPromise;
+  window._eraFirstSessionsPromise = (async function () {
+    try {
+      const cfg = window.SHEET_CFG || {};
+      const src = (cfg.SHEET_DAILY_BUSINESS_REPORT && cfg.SHEET_DAILY_BUSINESS_REPORT.fileId) ? cfg.SHEET_DAILY_BUSINESS_REPORT
+        : { fileId: '1QLjUvYg-JR6jQmdFlykypkNarqsZvTCOgA3bFagDlVg', gid: '1290606901' };
+      const txt = await fetch(`https://docs.google.com/spreadsheets/d/${src.fileId}/export?format=csv&gid=${src.gid}&_cb=${Date.now()}`).then(r => r.ok ? r.text() : '');
+      if (!txt || txt.trim().startsWith('<')) return null;
+      const lines = txt.replace(/\r/g, '').split('\n').filter(l => l.trim());
+      const hdr = lines[0].split(',').map(h => h.trim().toLowerCase());
+      const iD = hdr.indexOf('date'), iA = hdr.indexOf('asin'), iS = hdr.indexOf('sessions');
+      if (iD < 0 || iA < 0 || iS < 0) return null;
+      const first = {}; let earliest = '';
+      lines.slice(1).forEach(l => {
+        const c = l.split(','); const d = (c[iD] || '').trim().slice(0, 10), a = (c[iA] || '').trim().toUpperCase();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+        if (!earliest || d < earliest) earliest = d;
+        if (!a || !(parseFloat(c[iS]) > 0)) return;
+        if (!first[a] || d < first[a]) first[a] = d;
+      });
+      return { first, earliest };
+    } catch (e) { console.warn('[eraclea] first-session lookup failed:', e.message); return null; }
+  })();
+  return window._eraFirstSessionsPromise;
+};
+// e = { asin, curr, prev }; prevEnd = last year's event end date (YYYY-MM-DD);
+// fs = result of eraFirstSessionsReady(). Returns { label, kind }, kind one of
+// up | dn | flat | new | nsly.
+window.eraYoyInfo = function (e, prevEnd, fs) {
+  const curr = Number(e.curr) || 0, prev = Number(e.prev) || 0;
+  if (prev === 0) {
+    if (curr === 0) return { label: '—', kind: 'flat' };
+    const end = String(prevEnd || '').trim().slice(0, 10);
+    if (fs && fs.first && fs.earliest && /^\d{4}-\d{2}-\d{2}$/.test(end) && end >= fs.earliest) {
+      const f = fs.first[String(e.asin || '').toUpperCase()];
+      if (!f || f > end) return { label: 'New', kind: 'new' };
+    }
+    return { label: 'No Sales Last Year', kind: 'nsly' };
+  }
+  const p = Math.round(((curr - prev) / prev) * 100);
+  return { label: `${p > 0 ? '+' : ''}${p}%`, kind: p > 0 ? 'up' : p < 0 ? 'dn' : 'flat' };
+};
+
 </script>
 <!-- This key is the shared Medaltus Clerk account's real publishable key, used
      identically across every brand dashboard — NOT a placeholder needing a
@@ -13822,7 +13955,8 @@ async function initSnsExternal() {
     try {
       const csv = await fetch(`https://docs.google.com/spreadsheets/d/${EVENTS_SHEET_ID}/export?format=csv&gid=${EVENTS_GID}&_cb=${Date.now()}`).then(r => r.ok ? r.text() : '').catch(() => '');
       if (!isCsv(csv)) return null;
-      const rows = parseCsv(csv).filter(r => (r['Event Name'] || '').trim() === eventName);
+      // 2026-12-01: this brand's rows only (see eraEventsForBrand).
+      const rows = window.eraEventsForBrand(parseCsv(csv).filter(r => (r['Event Name'] || '').trim() === eventName));
       rows.sort((a,b) => (b.start_date || '').localeCompare(a.start_date || ''));
       return rows[0] ? rows[0].start_date.slice(0,4) : null;
     } catch (e) { console.warn('[InsightBlock] getLatestEventYear failed:', e.message); return null; }
@@ -14029,9 +14163,11 @@ async function initSnsExternal() {
   // convention already used on the Master SKU List's own YOY% column for
   // Big Spring Sale / Prime Day (e.g. "0.01 | 20 | 199900%"), rather than
   // showing Infinity/NaN or silently hiding a 0→N change.
+  // 2026-12-02: 0 last year + sales this year -> 'NO_PREV' (badge shows
+  // "No Sales Last Year") instead of the old 0.01 epsilon (+199900%).
   function pct(current, previous) {
-    const p = (!previous || previous === 0) ? 0.01 : previous;
-    return Math.round(((current - p) / p) * 100);
+    if (!previous) return current ? 'NO_PREV' : 0;
+    return Math.round(((current - previous) / previous) * 100);
   }
   function setKpiValue(id, value) {
     const el = document.getElementById(id);
@@ -14045,6 +14181,7 @@ async function initSnsExternal() {
     const badge = el.querySelector('.kpi-mom');
     if (!badge) return;
     if (pctVal == null) { badge.className = 'kpi-mom flat'; badge.textContent = ''; return; }
+    if (pctVal === 'NO_PREV') { badge.className = 'kpi-mom flat'; badge.textContent = 'No Sales Last Year'; return; }
     const cls = pctVal === 0 ? 'flat' : pctVal > 0 ? 'up' : 'dn';
     badge.className = 'kpi-mom ' + cls;
     badge.textContent = `${pctVal > 0 ? '+' : ''}${pctVal}% YOY`;
@@ -14075,8 +14212,8 @@ async function initSnsExternal() {
     const csv = await fetch(sheetCsvUrl(EVENTS_SHEET_ID, EVENTS_GID)).then(r => r.ok ? r.text() : '').catch(() => '');
     if (!isCsv(csv)) return { current: null, previous: null };
     const rows = parseCsv(csv).filter(r => (r['Event Name'] || '').trim() === 'Prime Day');
-    rows.sort((a,b) => (b.start_date || '').localeCompare(a.start_date || ''));
-    return { current: rows[0] || null, previous: rows[1] || null };
+    // 2026-12-01: one row per year for this brand; previous = the year before.
+    return window.eraEventCurrentPrevious(rows);
   }
 
   // Total Units sums unit_count across all rows unconditionally — cancelled
@@ -14170,7 +14307,7 @@ async function initSnsExternal() {
     return lines;
   }
 
-  function buildTopSellersChart(currRows, prevRows, nameMap) {
+  function buildTopSellersChart(currRows, prevRows, nameMap, prevEnd, fsInfo) {
     const byAsin = {}; // asin -> { curr, prev }
     currRows.forEach(r => {
       const asin = (r.asin || '').trim().toUpperCase();
@@ -14265,9 +14402,11 @@ async function initSnsExternal() {
         ctx.font = `700 ${10 * s}px 'Montserrat', sans-serif`;
         ctx.textAlign = 'left';
         entries.forEach((e, i) => {
-          const p = pct(e.curr, e.prev);
-          const label = `${p > 0 ? '+' : ''}${p}%`;
-          const isGood = p >= 0;
+          // 2026-12-02: "New" / "No Sales Last Year" when last year had 0.
+          const yi = window.eraYoyInfo(e, prevEnd, fsInfo);
+          const label = yi.label;
+          const isGood = yi.kind !== 'dn';
+          const isNeutral = yi.kind === 'nsly' || yi.kind === 'flat';
           const meta2025 = chart.getDatasetMeta(0).data[i];
           const meta2026 = chart.getDatasetMeta(1).data[i];
           if (!meta2025 || !meta2026) return;
@@ -14275,11 +14414,11 @@ async function initSnsExternal() {
           const textW = ctx.measureText(label).width;
           const padX = 6 * s, boxH = 16 * s;
           const boxX = chartArea.right + 10 * s;
-          ctx.fillStyle = isGood ? 'rgba(36,233,163,.15)' : 'rgba(219,55,45,.12)';
+          ctx.fillStyle = isNeutral ? 'rgba(138,148,166,.16)' : isGood ? 'rgba(36,233,163,.15)' : 'rgba(219,55,45,.12)';
           ctx.beginPath();
           ctx.roundRect(boxX, y - boxH/2, textW + padX * 2, boxH, 3 * s);
           ctx.fill();
-          ctx.fillStyle = isGood ? '#1a9b6f' : '#c0392b';
+          ctx.fillStyle = isNeutral ? '#5b6478' : isGood ? '#1a9b6f' : '#c0392b';
           ctx.fillText(label, boxX + padX, y + 1);
         });
         ctx.restore();
@@ -14303,14 +14442,14 @@ async function initSnsExternal() {
         indexAxis: 'y',
         responsive: true,
         maintainAspectRatio: false,
-        layout: { padding: { right: 64 } }, // room for the fixed YOY% pill column
+        layout: { padding: { right: entries.some(e => window.eraYoyInfo(e, prevEnd, fsInfo).label.length > 6) ? 118 : 64 } }, // room for the fixed YOY% pill column
         plugins: {
           legend: { display: false },
           tooltip: {
             callbacks: {
               afterBody: (items) => {
                 const e = entries[items[0].dataIndex];
-                return [`YOY: ${pct(e.curr, e.prev) > 0 ? '+' : ''}${pct(e.curr, e.prev)}%`];
+                return [`YOY: ${window.eraYoyInfo(e, prevEnd, fsInfo).label}`];
               }
             }
           }
@@ -14385,7 +14524,7 @@ async function initSnsExternal() {
         setKpiValue('pd-kpi-units-organic', fmt(organicUnits));
         setBadge('pd-kpi-units-organic', prevOrganic != null ? pct(organicUnits, prevOrganic) : null);
 
-        buildTopSellersChart(curr.rows, prev ? prev.rows : [], nameMap);
+        buildTopSellersChart(curr.rows, prev ? prev.rows : [], nameMap, dates.previous ? dates.previous.end_date : '', await window.eraFirstSessionsReady());
 
       } catch (err) {
         console.error('[PrimeDayReport]', err.message);
@@ -14438,12 +14577,14 @@ window.initEventStrategyHeader = async function () {
     }
     const lines = csv.replace(/\r/g, '').split('\n').filter(l => l.trim());
     const headers = parseRow(lines[0]);
-    const rows = lines.slice(1).map(line => {
+    // 2026-12-01: this brand's rows only (see eraEventsForBrand) — the
+    // sheet's last row can be another brand's own BFCM row.
+    const rows = window.eraEventsForBrand(lines.slice(1).map(line => {
       const cells = parseRow(line);
       const obj = {};
       headers.forEach((h, i) => { obj[h] = cells[i] ?? ''; });
       return obj;
-    });
+    }));
     const lastRow = rows[rows.length - 1];
     if (!lastRow) return;
 
@@ -14578,9 +14719,11 @@ window.initEventStrategyHeader = async function () {
     const n = parseFloat(String(v).replace(/[$,]/g, ''));
     return isNaN(n) ? 0 : n;
   }
+  // 2026-12-02: 0 last year + sales this year -> 'NO_PREV' (badge shows
+  // "No Sales Last Year") instead of the old 0.01 epsilon (+199900%).
   function pct(current, previous) {
-    const p = (!previous || previous === 0) ? 0.01 : previous;
-    return Math.round(((current - p) / p) * 100);
+    if (!previous) return current ? 'NO_PREV' : 0;
+    return Math.round(((current - previous) / previous) * 100);
   }
   function setKpiValue(id, value) {
     const el = document.getElementById(id);
@@ -14594,6 +14737,7 @@ window.initEventStrategyHeader = async function () {
     const badge = el.querySelector('.kpi-mom');
     if (!badge) return;
     if (pctVal == null) { badge.className = 'kpi-mom flat'; badge.textContent = ''; return; }
+    if (pctVal === 'NO_PREV') { badge.className = 'kpi-mom flat'; badge.textContent = 'No Sales Last Year'; return; }
     const cls = pctVal === 0 ? 'flat' : pctVal > 0 ? 'up' : 'dn';
     badge.className = 'kpi-mom ' + cls;
     badge.textContent = `${pctVal > 0 ? '+' : ''}${pctVal}% YOY`;
@@ -14629,8 +14773,10 @@ window.initEventStrategyHeader = async function () {
     if (!isCsv(csv)) return { current: null, previous: null };
     const target = normEventName(eventName);
     const rows = parseCsv(csv).filter(r => normEventName(r['Event Name']) === target);
-    rows.sort((a,b) => (b.start_date || '').localeCompare(a.start_date || ''));
-    return { current: rows[0] || null, previous: rows[1] || null };
+    // 2026-12-01: was "newest row = this year, 2nd newest = last year", which
+    // read BFCM 2026's two rows (everyone / dearcloud+skinside+PB&Jay) as
+    // 2026 vs 2026. Now one row per year for this brand; previous = the year before.
+    return window.eraEventCurrentPrevious(rows);
   }
 
   function aggregateYear(rows, year) {
@@ -14708,7 +14854,7 @@ window.initEventStrategyHeader = async function () {
   // its actual years), PBDD and BFCM's most-recent pair is 2025-vs-2024, so
   // this needs to be dynamic per event rather than copying Prime Day's
   // hardcoded years.
-  function buildTopSellersChart(prefix, eventLabel, currYear, prevYear, currRows, prevRows, nameMap) {
+  function buildTopSellersChart(prefix, eventLabel, currYear, prevYear, currRows, prevRows, nameMap, prevEnd, fsInfo) {
     const byAsin = {};
     currRows.forEach(r => {
       const asin = (r.asin || '').trim().toUpperCase();
@@ -14775,9 +14921,11 @@ window.initEventStrategyHeader = async function () {
         ctx.font = `700 ${10 * s}px 'Montserrat', sans-serif`;
         ctx.textAlign = 'left';
         entries.forEach((e, i) => {
-          const p = pct(e.curr, e.prev);
-          const label = `${p > 0 ? '+' : ''}${p}%`;
-          const isGood = p >= 0;
+          // 2026-12-02: "New" / "No Sales Last Year" when last year had 0.
+          const yi = window.eraYoyInfo(e, prevEnd, fsInfo);
+          const label = yi.label;
+          const isGood = yi.kind !== 'dn';
+          const isNeutral = yi.kind === 'nsly' || yi.kind === 'flat';
           const metaPrev = chart.getDatasetMeta(0).data[i];
           const metaCurr = chart.getDatasetMeta(1).data[i];
           if (!metaPrev || !metaCurr) return;
@@ -14785,11 +14933,11 @@ window.initEventStrategyHeader = async function () {
           const textW = ctx.measureText(label).width;
           const padX = 6 * s, boxH = 16 * s;
           const boxX = chartArea.right + 10 * s;
-          ctx.fillStyle = isGood ? 'rgba(36,233,163,.15)' : 'rgba(219,55,45,.12)';
+          ctx.fillStyle = isNeutral ? 'rgba(138,148,166,.16)' : isGood ? 'rgba(36,233,163,.15)' : 'rgba(219,55,45,.12)';
           ctx.beginPath();
           ctx.roundRect(boxX, y - boxH/2, textW + padX * 2, boxH, 3 * s);
           ctx.fill();
-          ctx.fillStyle = isGood ? '#1a9b6f' : '#c0392b';
+          ctx.fillStyle = isNeutral ? '#5b6478' : isGood ? '#1a9b6f' : '#c0392b';
           ctx.fillText(label, boxX + padX, y + 1);
         });
         ctx.restore();
@@ -14814,14 +14962,14 @@ window.initEventStrategyHeader = async function () {
         indexAxis: 'y',
         responsive: true,
         maintainAspectRatio: false,
-        layout: { padding: { right: 64 } },
+        layout: { padding: { right: entries.some(e => window.eraYoyInfo(e, prevEnd, fsInfo).label.length > 6) ? 118 : 64 } },
         plugins: {
           legend: { display: false },
           tooltip: {
             callbacks: {
               afterBody: (items) => {
                 const e = entries[items[0].dataIndex];
-                return [`YOY: ${pct(e.curr, e.prev) > 0 ? '+' : ''}${pct(e.curr, e.prev)}%`];
+                return [`YOY: ${window.eraYoyInfo(e, prevEnd, fsInfo).label}`];
               }
             }
           }
@@ -14893,7 +15041,7 @@ window.initEventStrategyHeader = async function () {
           setKpiValue(`${cfg.prefix}-kpi-units-organic`, fmt(organicUnits));
           setBadge(`${cfg.prefix}-kpi-units-organic`, prevOrganic != null ? pct(organicUnits, prevOrganic) : null);
 
-          buildTopSellersChart(cfg.prefix, cfg.eventName, currYear, prevYear, curr.rows, prev ? prev.rows : [], nameMap);
+          buildTopSellersChart(cfg.prefix, cfg.eventName, currYear, prevYear, curr.rows, prev ? prev.rows : [], nameMap, dates.previous ? dates.previous.end_date : '', await window.eraFirstSessionsReady());
 
         } catch (err) {
           console.error(`[EventReport:${cfg.prefix}]`, err.message);
@@ -25966,7 +26114,8 @@ window.addEventListener('load', async () => {
       const catS = {}, catAll = {};
       Object.keys(catOf).forEach(a => { const c = catOf[a]; catS[c] = (catS[c] || 0) + ((cur[a] || {}).s || 0); catAll[c] = (catAll[c] || 0) + totS[a]; });
       const cats = Object.keys(catS).sort((x, y) => (x === 'Other') - (y === 'Other') || catS[y] - catS[x] || catAll[y] - catAll[x]);
-      _trf.events = evRows.map(r => {
+      // 2026-12-01: this brand's rows only (see eraEventsForBrand).
+      _trf.events = window.eraEventsForBrand(evRows).map(r => {
         const start = normDate(r.start_date), end = normDate(r.end_date) || start;
         return { name: (r['event name'] || '').trim(), start, end: end < start ? start : end };
       }).filter(e => e.name && e.start).sort((a, b) => a.start.localeCompare(b.start));

@@ -14681,7 +14681,13 @@ window.initEventStrategyHeader = async function () {
     },
     bfcm: {
       eventName: 'Black Friday & Cyber Monday',
-      ordersSheetId: (window.SHEET_CFG.SHEET_BFCM_ORDERS || {}).fileId, ordersGid: '942023472',
+      // FIXED 2026-12-04: was (window.SHEET_CFG.SHEET_BFCM_ORDERS).fileId,
+      // which in eraclea's SHEET_CONFIG pointed at the Subscriptions workbook
+      // (1i94…) — that file has no gid 942023472, so Google returned a
+      // sign-in page and the BFCM page stayed blank. The "Black Friday and
+      // Cyber Monday" tab lives in the same event-orders workbook as Big
+      // Spring Sale / PBDD above, hardcoded the same way Skinuva does.
+      ordersSheetId: '1SiYu8e2-Pfi14Aiuf6SAFytWVXb4_dtdNFT6wvLFPok', ordersGid: '942023472',
       adOrdersSheetId: AD_ORDERS_SHEET_ID, adOrdersGid: '23521749',
       prefix: 'bfcm',
     },
@@ -26382,4 +26388,3 @@ window.insSetGraph = function (mode) {
 </script>
 </body>
 </html>
- 

@@ -22905,8 +22905,8 @@ async function loadAuditResultsFromSheet() {
         _categorySalesChart: 265, // 2026-10-29: 170 -> 265 so the card matches the Subscriptions card height
         _insTrafficChart: 265, // 2026-10-29: identical to _categorySalesChart (same card slot)
         _snsChart: 110, // was 190; Insights page ran over 11in (2026-10-06)
-        _investChart: 170,
-        _impressChart: 150,
+        _investChart: 140, // 2026-12-11: 170 -> 140 so the Marketing Strategy cards have breathing room at the page bottom
+        _impressChart: 120, // 2026-12-11: 150 -> 120 (same reason)
         mfcShippedChartInstance: 150,
       };
       const captureHeightPx = Math.round(
@@ -23708,12 +23708,14 @@ async function loadAuditResultsFromSheet() {
     // longer live under #m-opportunities at all. Now shows What's Been
     // Accomplished + Future Opportunities only, matching the live page.
     return '' +
-      '<div class="pdfx-page">' +
-        '<div class="pdfx-inner" style="padding:22px 46px 26px;">' +
+      // 2026-12-11: page is a flex column so the footer sits at the very
+      // bottom of the page (margin-top:auto) instead of right under the cards.
+      '<div class="pdfx-page" style="display:flex;flex-direction:column;">' +
+        '<div class="pdfx-inner" style="padding:22px 46px 26px;flex:1 1 auto;display:flex;flex-direction:column;">' +
           pdfxHeaderBand(monthYear, 'Opportunities') +
           pdfxAccomplishedBlock() +
           pdfxFutureOpportunitiesBlock() +
-          pdfxFooter(monthYear, true) +
+          '<div style="margin-top:auto;padding-top:12px;">' + pdfxFooter(monthYear, true) + '</div>' +
         '</div>' +
       '</div>';
   }

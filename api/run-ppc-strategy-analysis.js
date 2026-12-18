@@ -1040,7 +1040,10 @@ module.exports = async function handler(req, res) {
     // — for any other brand this just returns an empty map and is a
     // harmless no-op.
     const bundleComponentsBySku = await fetchBundleComponentsBySku();
-    applyBundleOosOverrides(oosMaps.bySku, bundleComponentsBySku);
+    // FIXED 2026-12-18 — only when inventory data actually loaded. With no
+    // inventory rows every component looked "unknown", which marked every
+    // bundle OUT OF STOCK.
+    if (inventoryRows.length) applyBundleOosOverrides(oosMaps.bySku, bundleComponentsBySku);
 
     const oosCount = [...oosMaps.byAsin.values(), ...oosMaps.bySku.values()].filter(Boolean).length;
     console.log(`[run-ppc-strategy-analysis] ${brand.id} — inventory check found ${oosCount} out-of-stock entr${oosCount === 1 ? 'y' : 'ies'} across ${oosMaps.byAsin.size} ASINs / ${oosMaps.bySku.size} SKUs checked (including ${bundleComponentsBySku.size} bundle SKU(s) cross-referenced against their components).`);
